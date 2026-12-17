@@ -1,16 +1,17 @@
 # AI Telegram Bot with Google Gemini & Edge Proxy Bridge
 
-An asynchronous Telegram AI bot powered by Google Gemini (`gemini-3.5-flash-lite`), featuring per-user sliding window conversation memory, Telegram HTML formatting, and a Cloudflare Worker edge bridge designed to bypass regional ISP/DPI network restrictions.
+An asynchronous Telegram AI bot powered by Google Gemini (`gemini-3.5-flash-lite`), featuring per-user sliding-window conversation memory, safe Telegram HTML rendering with plain-text fallback, auto-registered Telegram menu commands, and a Cloudflare Worker edge bridge designed to bypass regional ISP/DPI network restrictions.
 
 ---
 
 ## Key Features
 
-* **ISP/DPI Bypass:** Routes Telegram Bot API calls through an edge reverse proxy bridge (Cloudflare Worker) to resolve network timeouts and regional blocks.
-* **Conversational Memory:** Maintains isolated, per-user multi-turn conversation history using `context.user_data` and Google GenAI `types.Content` schemas.
-* **Sliding Window Optimization:** Enforces a maximum turn boundary (`MAX_HISTORY_MESSAGES = 10`) to control context length and prevent memory leaks.
-* **Robust Text Formatting:** Implements Telegram-compatible HTML entity normalization with automated regex conversion for bold, code blocks, and headers, backed by a plain-text delivery fallback.
-* **Zero Hardcoded Secrets:** All credentials, API keys, and proxy bridge endpoints are decoupled into environment variables.
+- **ISP/DPI Edge Proxy Bridge:** Routes Telegram Bot API requests (`base_url` and `base_file_url`) through a Cloudflare Worker reverse proxy to resolve regional blocks and network timeouts.
+- **Isolated Per-User Memory:** Maintains per-user multi-turn context in `context.user_data` using Google GenAI `types.Content` objects, bounded by `MAX_HISTORY_MESSAGES = 10` (with rollback on failed inference calls).
+- **Auto-Registered Command Menu:** Registers all 5 slash commands automatically in the Telegram client menu via `post_init(setup_bot_commands)`.
+- **Safe Telegram HTML Formatting:** Extracts fenced/inline code blocks first, escapes HTML entities (`html.escape`), converts Markdown bold/headings to `<b>` tags, restores `<code>`/`<pre><code>` blocks, and falls back to plain text if Telegram rejects markup.
+- **Chat Cleanup & Admin Controls:** Tracks up to `20` recent message IDs per user for `/clear` cleanup and supports admin-gated graceful shutdown via `/stop` (`ADMIN_USER_ID`).
+- **Zero Hardcoded Secrets:** All tokens, API keys, proxy URLs, and admin IDs are loaded from `.env`.
 
 ---
 
@@ -18,19 +19,18 @@ An asynchronous Telegram AI bot powered by Google Gemini (`gemini-3.5-flash-lite
 
 ```text
 [ Telegram App ]
-       │
-       ▼ (User Message)
+       |
+       v (User Message)
 [ Telegram Bot API (api.telegram.org) ]
-       ▲
-       │ (Polling via HTTPS)
+       ^
+       | (Long Polling via HTTPS)
 [ Cloudflare Worker Bridge ]
-       ▲
-       │ (Clean External Gateway)
-[ bot.py (python-telegram-bot + Async Client) ]
-       │
-       ▼ (Passes Sliding Context Window)
+       ^
+       | (GATEWAY_URL / FILE_GATEWAY_URL)
+[ bot.py (python-telegram-bot Async Client) ]
+       |
+       v (Per-User Sliding Window, max 10 messages)
 [ Google Gemini API (gemini-3.5-flash-lite) ]
-
 ```
 
 ---
@@ -38,86 +38,80 @@ An asynchronous Telegram AI bot powered by Google Gemini (`gemini-3.5-flash-lite
 ## Project Structure
 
 ```text
-.
-├── bot.py                # Main asynchronous bot application
+Ai-telegram-bot/
+├── bot.py                # Main asynchronous Telegram + Gemini bot application
 ├── .env.example          # Template for required environment variables
-├── .gitignore            # Git exclusion rules (prevents key leaks)
+├── .gitignore            # Git exclusion rules (prevents credential leaks)
 ├── requirements.txt      # Pinned Python package dependencies
+├── LICENSE               # MIT License
 └── README.md             # Project documentation
-
 ```
 
 ---
 
 ## Prerequisites
 
-* Python 3.10+
-* Telegram Bot Token (obtained from [@BotFather](https://t.me/BotFather))
-* Google Gemini API Key (obtained from [Google AI Studio](https://aistudio.google.com/))
-* Deployed Cloudflare Worker reverse proxy
+- Python 3.10+
+- Telegram Bot Token from [@BotFather](https://t.me/BotFather)
+- Google Gemini API Key from [Google AI Studio](https://aistudio.google.com/)
+- Deployed Cloudflare Worker reverse proxy
 
 ---
 
 ## Installation & Setup
 
-1. **Clone the repository:**
-```bash
-git clone https://github.com/<your-username>/<your-repo-name>.git
-cd <your-repo-name>
+### 1. Clone the repository
 
+```bash
+git clone https://github.com/Sibghat-Ullah016/Ai-telegram-bot.git
+cd Ai-telegram-bot
 ```
 
+### 2. Create and activate a virtual environment
 
-2. **Create and activate a virtual environment:**
-* **Windows (PowerShell):**
 ```powershell
-python -m venv venv
-.\venv\Scripts\Activate.ps1
-
+# Windows (PowerShell)
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
 ```
 
-
-* **Linux / macOS:**
 ```bash
-python3 -m venv venv
-source venv/bin/activate
-
+# Linux / macOS
+python3 -m venv .venv
+source .venv/bin/activate
 ```
 
+### 3. Install dependencies
 
-
-
-3. **Install dependencies:**
 ```bash
 pip install -r requirements.txt
-
 ```
 
+### 4. Configure environment variables
 
-4. **Configure environment variables:**
-Create a `.env` file by copying `.env.example`:
+Copy `.env.example` to `.env`:
+
 ```bash
 cp .env.example .env
-
 ```
 
+Populate `.env` with your actual values:
 
-Populate `.env` with your actual credentials:
 ```env
-TELEGRAM_BOT_TOKEN=your_actual_telegram_bot_token
-GEMINI_API_KEY=your_actual_gemini_api_key
+TELEGRAM_BOT_TOKEN=your_telegram_bot_token_here
+GEMINI_API_KEY=your_gemini_api_key_here
 GATEWAY_URL=https://your-worker-subdomain.workers.dev/bot
 FILE_GATEWAY_URL=https://your-worker-subdomain.workers.dev/file/bot
-
+ADMIN_USER_ID=123456789
 ```
 
-
+*(Recommended: Always set `ADMIN_USER_ID` to your numeric Telegram user ID so only you can invoke `/stop`.)*
 
 ---
 
 ## Cloudflare Worker Configuration
 
-If setting up your own reverse proxy bridge, deploy the following script to a Cloudflare Worker:
+Deploy the following script as a Cloudflare Worker to proxy Telegram Bot API traffic:
 
 ```javascript
 export default {
@@ -135,25 +129,37 @@ export default {
     return fetch(newRequest);
   }
 };
-
 ```
 
 ---
 
 ## Running the Bot
 
-Execute the bot script:
-
 ```bash
 python bot.py
-
 ```
 
 ---
 
 ## Available Commands
 
-| Command | Action |
-| --- | --- |
-| `/start` | Initializes the bot session and clears existing user context. |
-| `/clear` | Resets the conversation history for the current user. |
+- `/start` — Initializes the bot session, clears user history and tracked messages, and displays the welcome menu.
+- `/help` — Displays the built-in command reference and usage guide.
+- `/status` — Shows current sliding-window memory slots used (`X/10`), active Cloudflare Worker bridge status, and AI model name.
+- `/clear` — Deletes up to the last `20` tracked messages in the chat and resets the user's AI conversation memory.
+- `/stop` — Gracefully shuts down the running bot process (restricted to `ADMIN_USER_ID` when configured).
+
+---
+
+## Operational Notes & Limitations
+
+- **In-Memory Session State:** Per-user conversation history (`context.user_data`) is held in memory and resets when the bot process restarts.
+- **Polling Mode:** Uses `app.run_polling(drop_pending_updates=True)` rather than inbound webhooks, making local and edge-proxied deployment simple without exposing a public server port.
+- **Admin Guard Requirement:** If `ADMIN_USER_ID` is omitted or non-numeric (`0`), `/stop` authorization is disabled—always set `ADMIN_USER_ID` in production.
+- **Test Coverage:** An automated `pytest` suite (e.g., for `format_to_telegram_html` edge cases and command guards) is not yet included.
+
+---
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
